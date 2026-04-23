@@ -3,8 +3,10 @@
 
 #include <zephyr/types.h>
 
+#define MOCK_DATA_ROWS 1250
+
 /* Generated Data: 3 channels (EEG, EEG, ECG) @ 250Hz, 5s */
-const int16_t dummy_eeg_data[1250][3] = {
+const int16_t dummy_data[MOCK_DATA_ROWS][3] = {
     {-2965, 4432, 22291},     {4345, 7965, 20411},
     {16449, 14327, 15552},    {9909, 21495, 8680},
     {8605, 16933, 838},       {16013, 8024, -6893},
