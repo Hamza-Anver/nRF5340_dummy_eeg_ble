@@ -20,34 +20,43 @@
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/bluetooth/gatt.h>
 
-#include <bluetooth/services/lbs.h>
-
 #include <zephyr/settings/settings.h>
 
 #include <dk_buttons_and_leds.h>
 
+#include "eeg_data_send.h"
+#include "dummy_eeg_data.h"
+
+
 #define DEVICE_NAME             CONFIG_BT_DEVICE_NAME
 #define DEVICE_NAME_LEN         (sizeof(DEVICE_NAME) - 1)
 
-
 #define RUN_STATUS_LED          DK_LED1
-#define CON_STATUS_LED          DK_LED2
-#define RUN_LED_BLINK_INTERVAL  1000
+#define RUN_LED_BLINK_INTERVAL  200
 
-#define USER_LED                DK_LED3
 
-#define USER_BUTTON             DK_BTN1_MSK
-
-static bool app_button_state;
 static struct k_work adv_work;
+static struct k_work eeg_work;
+static struct k_timer eeg_timer;
+static bool app_connected;
+
+static void eeg_work_handler(struct k_work *work)
+{
+    process_frames();
+}
+
+static void eeg_timer_handler(struct k_timer *dummy)
+{
+    k_work_submit(&eeg_work);
+}
 
 static const struct bt_data ad[] = {
 	BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
-	BT_DATA(BT_DATA_NAME_COMPLETE, DEVICE_NAME, DEVICE_NAME_LEN),
+	BT_DATA_BYTES(BT_DATA_UUID128_ALL, BT_UUID_EEG_VAL),
 };
 
 static const struct bt_data sd[] = {
-	BT_DATA_BYTES(BT_DATA_UUID128_ALL, BT_UUID_LBS_VAL),
+	BT_DATA(BT_DATA_NAME_COMPLETE, DEVICE_NAME, DEVICE_NAME_LEN),
 };
 
 static void adv_work_handler(struct k_work *work)
@@ -76,14 +85,39 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
 	printk("Connected\n");
 
-	dk_set_led_on(CON_STATUS_LED);
+	app_connected = true;
+
+	struct bt_conn_le_data_len_param my_data_len = {
+		.tx_max_len = 251,
+		.tx_max_time = 5120,
+	};
+	int rc = bt_conn_le_data_len_update(conn, &my_data_len);
+	if (rc) {
+		printk("Data length update failed: %d\n", rc);
+	}
+
+	const struct bt_conn_le_phy_param my_phy = {
+		.options = BT_CONN_LE_PHY_OPT_NONE,
+		.pref_tx_phy = BT_GAP_LE_PHY_2M,
+		.pref_rx_phy = BT_GAP_LE_PHY_2M,
+	};
+	rc = bt_conn_le_phy_update(conn, &my_phy);
+	if (rc) {
+		printk("PHY update failed: %d\n", rc);
+	}
+
+	/* 7.5ms interval, 0 latency, 400ms timeout */
+	struct bt_le_conn_param *my_param = BT_LE_CONN_PARAM(6, 6, 0, 400);
+	rc = bt_conn_le_param_update(conn, my_param);
+	if (rc) {
+		printk("Connection parameter update failed: %d\n", rc);
+	}
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	printk("Disconnected, reason 0x%02x %s\n", reason, bt_hci_err_to_str(reason));
-
-	dk_set_led_off(CON_STATUS_LED);
+	app_connected = false;
 }
 
 static void recycled_cb(void)
@@ -170,59 +204,16 @@ static struct bt_conn_auth_cb conn_auth_callbacks;
 static struct bt_conn_auth_info_cb conn_auth_info_callbacks;
 #endif
 
-static void app_led_cb(bool led_state)
-{
-	dk_set_led(USER_LED, led_state);
-}
-
-static bool app_button_cb(void)
-{
-	return app_button_state;
-}
-
-static struct bt_lbs_cb lbs_callbacs = {
-	.led_cb    = app_led_cb,
-	.button_cb = app_button_cb,
-};
-
-static void button_changed(uint32_t button_state, uint32_t has_changed)
-{
-	if (has_changed & USER_BUTTON) {
-		uint32_t user_button_state = button_state & USER_BUTTON;
-
-		bt_lbs_send_button_state(user_button_state);
-		app_button_state = user_button_state ? true : false;
-	}
-}
-
-static int init_button(void)
-{
-	int err;
-
-	err = dk_buttons_init(button_changed);
-	if (err) {
-		printk("Cannot init buttons (err: %d)\n", err);
-	}
-
-	return err;
-}
-
 int main(void)
 {
 	int blink_status = 0;
 	int err;
 
-	printk("Starting Bluetooth Peripheral LBS sample\n");
+	printk("Starting Bluetooth Peripheral EEG sample\n");
 
 	err = dk_leds_init();
 	if (err) {
 		printk("LEDs init failed (err %d)\n", err);
-		return 0;
-	}
-
-	err = init_button();
-	if (err) {
-		printk("Button init failed (err %d)\n", err);
 		return 0;
 	}
 
@@ -252,17 +243,23 @@ int main(void)
 		settings_load();
 	}
 
-	err = bt_lbs_init(&lbs_callbacs);
-	if (err) {
-		printk("Failed to init LBS (err:%d)\n", err);
-		return 0;
-	}
+	data_sender_init();
+
+	k_work_init(&eeg_work, eeg_work_handler);
+    k_timer_init(&eeg_timer, eeg_timer_handler, NULL);
+    /* Start slower for debugging: 4ms = 250Hz */
+    k_timer_start(&eeg_timer, K_MSEC(4), K_MSEC(4));
 
 	k_work_init(&adv_work, adv_work_handler);
 	advertising_start();
 
 	for (;;) {
-		dk_set_led(RUN_STATUS_LED, (++blink_status) % 2);
-		k_sleep(K_MSEC(RUN_LED_BLINK_INTERVAL));
+		if (app_connected) {
+			dk_set_led(RUN_STATUS_LED, 1);
+			k_sleep(K_MSEC(1000));
+		} else {
+			dk_set_led(RUN_STATUS_LED, (++blink_status) % 2);
+			k_sleep(K_MSEC(RUN_LED_BLINK_INTERVAL));
+		}
 	}
 }

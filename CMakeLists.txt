@@ -11,6 +11,8 @@ project(dummy_eeg)
 # NORDIC SDK APP START
 target_sources(app PRIVATE
   src/main.c
+  src/eeg_data_send.c
+  src/dummy_eeg_data.c
 )
 
 # NORDIC SDK APP END
