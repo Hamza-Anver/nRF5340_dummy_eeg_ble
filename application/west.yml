@@ -1,0 +1,22 @@
+manifest:
+  self:
+    path: application
+  remotes:
+    - name: nrf
+      url-base: https://github.com/nrfconnect
+    - name: github
+      url-base: https://github.com
+  projects:
+    - name: sdk-nrf
+      remote: nrf
+      path: nrf
+      revision: v3.2.2
+      import:
+        path-prefix: external
+      clone-depth: 1
+
+    - name: mcsigpack
+      remote: github
+      repo-path: Hamza-Anver/mcsigpack
+      path: mcsigpack     
+      revision: main 

@@ -1,0 +1,4 @@
+{
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/dummy_eeg/compile_commands.json",
+    
+}
